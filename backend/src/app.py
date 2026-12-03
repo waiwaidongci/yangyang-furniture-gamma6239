@@ -8,12 +8,12 @@ from fastapi import Depends, FastAPI, Query
 from src.cache import client
 from src.config import settings
 from src.database import migrate, pool
-from src.domain import contract, decision
+from src.domain import contract, decision, wash
 from src.enums import Role
 from src.errors import configure_errors
 from src.middleware import limit_body, request_context
 from src.models import audit
-from src.routes import auth, datasets, reviews, runs
+from src.routes import auth, datasets, reviews, runs, wash as wash_routes
 from src.security import require
 
 
@@ -39,7 +39,7 @@ app = FastAPI(title=contract.TITLE, description=contract.WORKFLOW, version="1.0.
 configure_errors(app)
 app.middleware("http")(limit_body)
 app.middleware("http")(request_context)
-for router in (auth.router, datasets.router, runs.router, reviews.router):
+for router in (auth.router, datasets.router, runs.router, reviews.router, wash_routes.router, wash_routes.router_stock):
     app.include_router(router, prefix="/api")
 
 
@@ -60,6 +60,11 @@ def workflow():
         "observation": contract.Observation.model_json_schema(),
         "parameters": contract.Parameters.model_json_schema(),
         "handoff_rule": decision.RULE, "handoff_route": "/api/runs/{run_id}/release/upholstery-station-allocation",
+        "wash_trials": {
+            "resource": "/api/wash-trials", "stock": "/api/wash-stock",
+            "recommendation_rule": wash.RULE, "portion_ml": wash.PORTION_ML,
+            "features": list(wash.FEATURES),
+        },
     }
 
 

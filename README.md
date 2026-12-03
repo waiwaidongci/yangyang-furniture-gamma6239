@@ -72,10 +72,42 @@ Gamma 回归使用对数链接函数和面积的 `log1p` 变换，固定切分�
 
 调优字段为 `reserve_quantile`。可查阅 `backend/src/domain/algorithm.py` 中的拟合、指标和导出字段。`fixture.py` 固定模拟数据随机种子，作业保存输入哈希及算法参数。演示数据用于验证代码和交接流程，门槛为该模拟团队的验收设置。
 
+## 洗法对比试验
+
+工位想比较两种洗法哪种更省液。把本批软垫和布面椅按布类两把一对抽签：每对两张布料同属一个布类，随机各派一种洗法（新法与对照法），再整对（两张一起）抽进训练集或留出集，绝不会把一对拆开。抽签用固定种子，结果可重放；同名的重复导入返回同一试验。
+
+```bash
+# 创建试验（布类内张数必须为偶数；种子固定抽签）
+curl -f -X POST http://127.0.0.1:18309/api/wash-trials \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"sudsless-vs-standard","new_method":"sudsless","control_method":"standard",
+       "seed":11,"pieces":[{"item_id":"p-001","fabric":"weave","area_m2":1.2,
+       "absorbency_pct":44,"soil_grade":3,"retest_needed":0,"queue_hours":18.5}, "..."]}'
+
+# 逐件记录实测毫升（每把量完为止）
+curl -f -X POST http://127.0.0.1:18309/api/wash-trials/$TRIAL/measurements \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"measurements":[{"item_id":"p-001","measured_ml":310.5}]}'
+
+# 整批回读推荐依据
+curl -f http://127.0.0.1:18309/api/wash-trials/$TRIAL/analysis -H "Authorization: Bearer $TOKEN"
+```
+
+领液走 `POST /api/wash-trials/{id}/dispense`，请求体为 `item_id` 与 `request_key`：
+
+1. 按该把原抽签的洗法估量，向上取整到 25 mL 整杯。若该洗法现货不足，自动改用另一洗法，并按实际发出的洗法重新估量、重新凑整杯；两法都不够则返回 `409 stock_short`。
+2. 扣减现货用条件更新 `stock_ml >= portion`，并发请求无法超领；同一试验的领液还持有按试验的交易级咨询锁，避免重放与扣减交错。
+3. 同一 `request_key` 重试返回原记录（`replayed: true`），不会重复扣液；同一 `request_key` 换件或同一件换 key 返回 `409`。
+4. 换法只影响领到的液体；实测毫升仍按原抽签组（`assigned_arm`）进入 Gamma 回归。
+
+现货用 `GET /api/wash-stock` 查看、`PUT /api/wash-stock` 设置，请求体为 `{"method":"...","stock_ml":...}`。
+
+推荐门槛：**所有把都量完**才出结论。留出集中，新法组的**实测均值**与**估量均值**都严格低于对照法组才推荐新法；任一不低则维持对照法。模型为带洗法指示变量的 Gamma 回归，训练集只含已量完的训练对；响应 `analysis.decision` 给出两项检查与理由，`analysis.holdout_pairs` 按对回读实测与估量的差值，`dispenses` 回读每次领液的实际洗法、换法与现货余额。只有训练集中已量完的件数达到 30 才能领液。
+
 ## 源码
 
-- `backend/src/domain/` 定义观测、算法、复核门槛和样本。
-- `backend/src/routes/`、`schemas/`、`services/`、`models/` 分别处理 HTTP、数据结构、业务和查询。
+- `backend/src/domain/` 定义观测、算法、复核门槛和样本；`wash.py` 抽签、配对、Gamma 拟合与推荐门槛。
+- `backend/src/routes/`、`schemas/`、`services/`、`models/` 分别处理 HTTP、数据结构、业务和查询。洗法试验见 `routes/wash.py`、`services/wash.py`、`models/wash.py`。
 - `backend/src/worker.py` 执行后台任务。PostgreSQL 保存队列和领取租约，Redis 加速唤醒并执行请求配额。
 - `backend/migrations/` 保存数据库约束。角色、作业状态及审核枚举同时见 `backend/src/enums.py`。
 
